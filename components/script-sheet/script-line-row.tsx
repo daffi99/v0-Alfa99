@@ -100,7 +100,7 @@ export const ScriptLineRow = memo(function ScriptLineRow({
     <React.Fragment>
       {showDivider && (
         <tr className="bg-indigo-50/80 dark:bg-indigo-950/50 border-y-2 border-indigo-200 dark:border-indigo-800">
-          <td colSpan={isCaptionTask ? 9 : 8} className="px-3 py-1.5">
+          <td colSpan={9} className="px-3 py-1.5">
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-mono font-bold text-xs shadow-xs">
                 EPISODE {currentEps}
@@ -205,32 +205,30 @@ export const ScriptLineRow = memo(function ScriptLineRow({
             displayLineText
           )}
         </td>
-        {isCaptionTask && (
-          <td
-            style={{ width: `${colWidths.voErrorNote}px`, minWidth: `${colWidths.voErrorNote}px`, maxWidth: `${colWidths.voErrorNote}px` }}
-            className="p-2 border-r text-[10px] text-red-600 font-semibold"
-          >
-            <div className="flex items-center gap-1">
-              <input
-                type="text"
-                placeholder="Note..."
-                value={line.voErrorNote || ""}
-                onChange={(e) => onUpdateVoErrorNote(line.id, e.target.value)}
-                className="w-full bg-transparent text-red-600 font-medium placeholder:text-muted-foreground/30 outline-none border-b border-transparent focus:border-red-400 text-[10px] py-0"
-              />
-              {line.voErrorNote && (
-                <button
-                  type="button"
-                  onClick={() => onUpdateVoErrorNote(line.id, "")}
-                  className="p-0.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors flex-shrink-0 cursor-pointer"
-                  title="Remove VO Error Note"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          </td>
-        )}
+        <td
+          style={{ width: `${colWidths.voErrorNote}px`, minWidth: `${colWidths.voErrorNote}px`, maxWidth: `${colWidths.voErrorNote}px` }}
+          className="p-2 border-r text-[10px] text-red-600 font-semibold"
+        >
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              placeholder="Note..."
+              value={line.voErrorNote || ""}
+              onChange={(e) => onUpdateVoErrorNote(line.id, e.target.value)}
+              className="w-full bg-transparent text-red-600 font-medium placeholder:text-muted-foreground/30 outline-none border-b border-transparent focus:border-red-400 text-[10px] py-0"
+            />
+            {line.voErrorNote && (
+              <button
+                type="button"
+                onClick={() => onUpdateVoErrorNote(line.id, "")}
+                className="p-0.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors flex-shrink-0 cursor-pointer"
+                title="Remove VO Error Note"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </td>
         <td className="p-2 border-r text-center">
           <div className={`relative inline-block text-center ${isStatusDropdownOpen ? "z-40" : ""}`}>
             <button

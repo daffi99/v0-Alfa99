@@ -199,6 +199,39 @@ export function normalizeCharKey(name: string): string {
     .trim()
 }
 
+export function getLineIssueStatus(
+  line: Pick<ScriptLine, "status" | "previousStatus">
+): ScriptLineStatus | undefined {
+  if (line.status === "Inputted") {
+    return line.previousStatus &&
+      line.previousStatus !== "Inputted" &&
+      line.previousStatus !== "Not used"
+      ? line.previousStatus
+      : undefined
+  }
+  if (!line.status || line.status === "Not used") {
+    return undefined
+  }
+  return line.status
+}
+
+export function getNextPreviousStatus(
+  line: Pick<ScriptLine, "status" | "previousStatus">,
+  newStatus: ScriptLineStatus
+): ScriptLineStatus | undefined {
+  if (newStatus === "Inputted") {
+    if (line.status && line.status !== "Inputted" && line.status !== "Not used") {
+      return line.status
+    }
+    return line.previousStatus &&
+      line.previousStatus !== "Inputted" &&
+      line.previousStatus !== "Not used"
+      ? line.previousStatus
+      : undefined
+  }
+  return undefined
+}
+
 export function getVoReportGroupKey(targetChar: string, issueStatus: string, eps: string, lineId?: string): string {
   const normKey = normalizeCharKey(targetChar)
   if (issueStatus === "Beluman") {

@@ -73,6 +73,8 @@ import {
   getBatchTimeRange,
   formatReportTitle,
   normalizeCharKey,
+  getLineIssueStatus,
+  getNextPreviousStatus,
   getVoReportGroupKey,
   formatEpisodeRangeNumbers,
   formatEpisodeRanges,
@@ -181,7 +183,7 @@ export function ScriptSheetModal({
   const editingCompletedCount = editingSubSteps.filter((k) => !!localProgress[k]).length
   const captionEditCompletedCount = captionEditSubSteps.filter((k) => !!localProgress[k]).length
 
-  // Condition: VO Error Note column and paste modal are active for Caption type cards
+  // Condition: Caption Edit sub-steps and Paste VO Error Column button are active for Caption type cards
   const isCaptionTask =
     taskCategory === "Caption" ||
     (!taskCategory && (taskTitle ? taskTitle.toLowerCase().includes("caption") : true)) ||
@@ -718,7 +720,10 @@ export function ScriptSheetModal({
     // Convert all lines to Inputted
     const updatedLines = data.lines.map((line) => {
       if (line.status === "Not used") {
-        return line
+        return {
+          ...line,
+          previousStatus: undefined,
+        }
       }
       return {
         ...line,
@@ -730,13 +735,8 @@ export function ScriptSheetModal({
     // Clear all voReportChecks for a fresh, completely clean state
     const currentChecks: Record<string, any> = localProgress && typeof localProgress === "object" ? { ...localProgress } : {}
     const updatedProgress = { ...currentChecks, voReportChecks: {} }
-    setLocalProgress(updatedProgress)
 
-    if (onUpdateProgress) {
-      onUpdateProgress(updatedProgress)
-    }
-
-    updateData({ ...data, lines: updatedLines })
+    updateData({ ...data, lines: updatedLines }, updatedProgress)
     setIsResetVoaModalOpen(false)
   }
 
@@ -792,12 +792,13 @@ export function ScriptSheetModal({
   }, [data.lines, data.masterArtists])
 
   // Update Data Handler
-  const updateData = (newData: ScriptData) => {
+  const updateData = (newData: ScriptData, progressOverride?: Record<string, any>) => {
     setData(newData)
     onSave(newData)
 
     if (onUpdateProgress && newData.lines) {
-      const currentChecks: Record<string, any> = localProgress && typeof localProgress === "object" ? { ...localProgress } : {}
+      const baseProgress = progressOverride ?? localProgress
+      const currentChecks: Record<string, any> = baseProgress && typeof baseProgress === "object" ? { ...baseProgress } : {}
       const voChecks: Record<string, boolean> = { ...(currentChecks.voReportChecks || {}) }
 
       const groupTotalMap = new Map<string, number>()
@@ -813,8 +814,8 @@ export function ScriptSheetModal({
             : lineChar
 
         if (!targetChar) return
-        const origStatus = line.previousStatus || line.status
-        if (!origStatus || origStatus === "Inputted" || origStatus === "Not used") return
+        const origStatus = getLineIssueStatus(line)
+        if (!origStatus) return
 
         const eps = (line.eps || "").trim()
         const groupKey = getVoReportGroupKey(targetChar, origStatus, eps, line.id)
@@ -846,7 +847,7 @@ export function ScriptSheetModal({
       selectedStatusFilter === "all"
         ? data.lines
         : data.lines.filter((line) => {
-            const lineIssueStatus = line.previousStatus || line.status
+            const lineIssueStatus = getLineIssueStatus(line)
             return line.status === selectedStatusFilter || lineIssueStatus === selectedStatusFilter
           })
 
@@ -876,7 +877,7 @@ export function ScriptSheetModal({
       const matchesChar =
         selectedCharacterFilter === "all" ||
         line.character === selectedCharacterFilter
-      const lineIssueStatus = line.previousStatus || line.status
+      const lineIssueStatus = getLineIssueStatus(line)
       const matchesStatus =
         selectedStatusFilter === "all" ||
         line.status === selectedStatusFilter ||
@@ -1190,7 +1191,8 @@ export function ScriptSheetModal({
         startTimeSet: Set<string>
         endTimeSet: Set<string>
         batchTimeSet: Set<string>
-        isResolved: boolean
+        totalLines: number
+        inputtedLines: number
         firstLineId?: string
       }
     >()
@@ -1207,8 +1209,8 @@ export function ScriptSheetModal({
 
       if (!targetChar) return
 
-      const lineIssueStatus = line.previousStatus || line.status
-      if (!lineIssueStatus || lineIssueStatus === "Inputted" || lineIssueStatus === "Not used") return
+      const lineIssueStatus = getLineIssueStatus(line)
+      if (!lineIssueStatus) return
 
       const eps = (line.eps || "").trim()
       const groupKey = getVoReportGroupKey(targetChar, lineIssueStatus, eps, line.id)
@@ -1264,8 +1266,7 @@ export function ScriptSheetModal({
     }> = []
 
     charStatusMap.forEach(({ character, status, epsSet, startTimeSet, endTimeSet, batchTimeSet, totalLines, inputtedLines, firstLineId }, groupKey) => {
-      const legacyGroupKey = `${normalizeCharKey(character)}__${status}__${Array.from(epsSet)[0] || ""}`
-      const isResolved = !!checkedVoReportKeys[groupKey] || !!checkedVoReportKeys[legacyGroupKey] || (totalLines > 0 && inputtedLines === totalLines)
+      const isResolved = !!checkedVoReportKeys[groupKey] || (totalLines > 0 && inputtedLines === totalLines)
       const actor = masterMap.get(normalizeCharKey(character)) || "Unassigned"
       let suffix = STATUS_REPORT_SUFFIX_MAP[status] || ""
 
@@ -1579,6 +1580,7 @@ export function ScriptSheetModal({
           ...line,
           voErrorNote: cleanNote,
           status: newStatus,
+          previousStatus: undefined,
         }
       }
       return line
@@ -1596,7 +1598,9 @@ export function ScriptSheetModal({
         const cleanNote = note || undefined
         let newStatus = l.status
         if (cleanNote && cleanNote.trim() !== "") {
-          newStatus = "VO Error" as ScriptLineStatus
+          if (!l.status || l.status === "Inputted" || l.status === "Beluman" || l.status === "Not used") {
+            newStatus = "VO Error" as ScriptLineStatus
+          }
         } else if ((l.status === "VO Error" || !l.status) && (!cleanNote || cleanNote.trim() === "")) {
           newStatus = "Inputted" as ScriptLineStatus
         }
@@ -1604,6 +1608,7 @@ export function ScriptSheetModal({
           ...l,
           voErrorNote: cleanNote,
           status: newStatus,
+          previousStatus: newStatus === "Inputted" && l.status === "Inputted" ? l.previousStatus : undefined,
         }
       }
       return l
@@ -1629,6 +1634,7 @@ export function ScriptSheetModal({
         return {
           ...l,
           status: newStatus,
+          previousStatus: getNextPreviousStatus(l, newStatus),
         }
       }
       return l
@@ -1641,7 +1647,11 @@ export function ScriptSheetModal({
     const filteredIds = new Set(filteredLines.map((l) => l.id))
     const updated = data.lines.map((l) => {
       if (filteredIds.has(l.id)) {
-        return { ...l, status: "Inputted" as const }
+        return {
+          ...l,
+          status: "Inputted" as const,
+          previousStatus: l.status === "Inputted" ? l.previousStatus : undefined,
+        }
       }
       return l
     })
@@ -1686,14 +1696,14 @@ export function ScriptSheetModal({
   }
 
   // Toggle VOA Report checklist checkbox for a specific individual report line item
-  const handleToggleVoReportCheck = (groupKey: string) => {
+  const handleToggleVoReportCheck = (groupKey: string, currentIsResolved?: boolean) => {
     const currentProgress: Record<string, any> =
       localProgress && typeof localProgress === "object" ? { ...localProgress } : {}
     const voChecks: Record<string, boolean> = {
       ...(currentProgress.voReportChecks || {}),
     }
 
-    const nextState = !voChecks[groupKey]
+    const nextState = currentIsResolved !== undefined ? !currentIsResolved : !voChecks[groupKey]
 
     const parts = groupKey.split("__")
     const groupChar = parts[0]?.toLowerCase() || ""
@@ -1710,11 +1720,11 @@ export function ScriptSheetModal({
       const correctChar = (line.correctCharacter || "").trim()
       const targetChar = line.status === "Wrong Cast" && correctChar ? correctChar : lineChar
       const normChar = normalizeCharKey(targetChar)
-      const issueStatus = (line.previousStatus || line.status).trim()
+      const issueStatus = getLineIssueStatus(line)
       const eps = (line.eps || "").trim()
 
       if (normChar !== groupChar) return false
-      if (issueStatus.toLowerCase() !== originalStatus.toLowerCase()) return false
+      if (!issueStatus || issueStatus.toLowerCase() !== originalStatus.toLowerCase()) return false
 
       if (groupEps) {
         return eps === groupEps || Number(eps) === Number(groupEps)
@@ -1727,7 +1737,7 @@ export function ScriptSheetModal({
         if (nextState) {
           return {
             ...line,
-            previousStatus: line.status !== "Inputted" ? line.status : line.previousStatus,
+            previousStatus: getNextPreviousStatus(line, "Inputted"),
             status: "Inputted" as ScriptLineStatus,
           }
         } else {
@@ -1743,12 +1753,7 @@ export function ScriptSheetModal({
 
     voChecks[groupKey] = nextState
     const updatedProgress = { ...currentProgress, voReportChecks: voChecks }
-    setLocalProgress(updatedProgress)
-    if (onUpdateProgress) {
-      onUpdateProgress(updatedProgress)
-    }
-
-    updateData({ ...data, lines: updatedLines })
+    updateData({ ...data, lines: updatedLines }, updatedProgress)
   }
 
   // Toggle character check in summary
@@ -1775,7 +1780,7 @@ export function ScriptSheetModal({
         return {
           ...line,
           status: newStatus,
-          previousStatus: newStatus === "Inputted" ? line.status : undefined,
+          previousStatus: getNextPreviousStatus(line, newStatus),
         }
       }
       return line
@@ -1797,7 +1802,7 @@ export function ScriptSheetModal({
         return {
           ...line,
           status: newStatus,
-          previousStatus: newStatus === "Inputted" ? line.status : undefined,
+          previousStatus: getNextPreviousStatus(line, newStatus),
         }
       }
       return line
@@ -1832,6 +1837,7 @@ export function ScriptSheetModal({
             character: selectedCorrectCharacter,
             correctCharacter: selectedCorrectCharacter,
             status: "Wrong Cast" as ScriptLineStatus,
+            previousStatus: undefined,
           }
         }
         return l
@@ -1845,6 +1851,7 @@ export function ScriptSheetModal({
             character: selectedCorrectCharacter,
             correctCharacter: selectedCorrectCharacter,
             status: "Wrong Cast" as ScriptLineStatus,
+            previousStatus: undefined,
           }
         }
         return l
@@ -1858,6 +1865,7 @@ export function ScriptSheetModal({
             character: selectedCorrectCharacter,
             correctCharacter: selectedCorrectCharacter,
             status: "Wrong Cast" as ScriptLineStatus,
+            previousStatus: undefined,
           }
         }
         return l
@@ -2514,23 +2522,21 @@ export function ScriptSheetModal({
                           </div>
                         </div>
                       </th>
-                      {isCaptionTask && (
-                        <th
-                          style={{ width: `${colWidths.voErrorNote}px` }}
-                          className="p-2 relative select-none group border-r text-red-600 font-semibold text-[10px] shrink-0"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="truncate">VO Error Note</span>
-                            <div
-                              onMouseDown={(e) => handleMouseDownResize("voErrorNote", e)}
-                              className="absolute right-0 top-0 bottom-0 w-2.5 cursor-col-resize hover:bg-red-400/40 active:bg-red-500 z-20 flex items-center justify-center transition-colors"
-                              title="Drag to resize VO Error Note column"
-                            >
-                              <div className="w-0.5 h-4 bg-red-300 rounded-full" />
-                            </div>
+                      <th
+                        style={{ width: `${colWidths.voErrorNote}px` }}
+                        className="p-2 relative select-none group border-r text-red-600 font-semibold text-[10px] shrink-0"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="truncate">VO Error Note</span>
+                          <div
+                            onMouseDown={(e) => handleMouseDownResize("voErrorNote", e)}
+                            className="absolute right-0 top-0 bottom-0 w-2.5 cursor-col-resize hover:bg-red-400/40 active:bg-red-500 z-20 flex items-center justify-center transition-colors"
+                            title="Drag to resize VO Error Note column"
+                          >
+                            <div className="w-0.5 h-4 bg-red-300 rounded-full" />
                           </div>
-                        </th>
-                      )}
+                        </div>
+                      </th>
                       <th className="p-2 w-28 text-center border-r shrink-0">Status</th>
                       <th className="p-2 w-12 text-center shrink-0">Action</th>
                     </tr>
@@ -2596,7 +2602,7 @@ export function ScriptSheetModal({
                     })}
                     {displayedLines.length < filteredLines.length && (
                       <tr>
-                        <td colSpan={isCaptionTask ? 9 : 8} className="p-3 text-center bg-muted/20 text-xs text-muted-foreground">
+                        <td colSpan={9} className="p-3 text-center bg-muted/20 text-xs text-muted-foreground">
                           <div className="flex items-center justify-center gap-2">
                             <span>Showing {displayedLines.length} of {filteredLines.length} lines</span>
                             <button
@@ -2612,7 +2618,7 @@ export function ScriptSheetModal({
                     )}
                     {filteredLines.length === 0 && (
                       <tr>
-                        <td colSpan={isCaptionTask ? 9 : 8} className="p-8 text-center text-muted-foreground">
+                        <td colSpan={9} className="p-8 text-center text-muted-foreground">
                           No script lines found.
                         </td>
                       </tr>
@@ -3500,7 +3506,7 @@ export function ScriptSheetModal({
                           <input
                             type="checkbox"
                             checked={item.isResolved}
-                            onChange={() => handleToggleVoReportCheck(item.groupKey)}
+                            onChange={() => handleToggleVoReportCheck(item.groupKey, item.isResolved)}
                             className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer accent-emerald-600"
                             title={item.isResolved ? "Mark as unresolved" : "Mark as resolved"}
                           />

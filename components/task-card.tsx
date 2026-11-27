@@ -6,7 +6,15 @@ import type { Task } from "./kanban-board"
 import { CheckCircle2, Circle, Pencil, Loader2, ChevronDown, ChevronUp, ChevronRight, Trash2, ArrowRightLeft, FileSpreadsheet, FileText, Check, X } from "lucide-react"
 import { renderBlockNoteContent } from "./blocknote-note"
 import { ScriptWizardModal, type ScriptData, type ScriptLineStatus } from "./script-wizard-modal"
-import { ScriptSheetModal, STATUS_STYLE_MAP, formatEpisodeRanges, normalizeCharKey } from "./script-sheet-modal"
+import {
+  ScriptSheetModal,
+  STATUS_STYLE_MAP,
+  formatEpisodeRanges,
+  normalizeCharKey,
+  getLineIssueStatus,
+  getNextPreviousStatus,
+  getVoReportGroupKey,
+} from "./script-sheet-modal"
 
 // Dynamic imports with SSR disabled to avoid "window is not defined" error
 const BlockNoteNote = dynamic(
@@ -218,15 +226,11 @@ export function TaskCard({ task, columnId, onToggleEpisode, onToggleAllEpisodes,
 
       if (!targetChar) return
 
-      const lineIssueStatus = line.previousStatus || line.status
-      if (!lineIssueStatus || lineIssueStatus === "Inputted" || lineIssueStatus === "Not used") return
+      const lineIssueStatus = getLineIssueStatus(line)
+      if (!lineIssueStatus) return
 
       const eps = (line.eps || "").trim()
-      const normKey = normalizeCharKey(targetChar)
-      const groupKey =
-        lineIssueStatus === "Beluman"
-          ? `${normKey}__${lineIssueStatus}`
-          : `${normKey}__${lineIssueStatus}__${eps}`
+      const groupKey = getVoReportGroupKey(targetChar, lineIssueStatus, eps, line.id)
 
       if (!charStatusMap.has(groupKey)) {
         charStatusMap.set(groupKey, {
@@ -321,10 +325,10 @@ export function TaskCard({ task, columnId, onToggleEpisode, onToggleAllEpisodes,
     }
   }, [localScriptData, localProgress.voReportChecks, task.episodes])
 
-  const handleToggleVoReportCheck = async (itemId: string) => {
+  const handleToggleVoReportCheck = async (itemId: string, currentIsResolved?: boolean) => {
     const currentChecks = (localProgress.voReportChecks as Record<string, boolean>) || {}
     const isChecked = !!currentChecks[itemId]
-    const willBeChecked = !isChecked
+    const willBeChecked = currentIsResolved !== undefined ? !currentIsResolved : !isChecked
     const updatedChecks = { ...currentChecks, [itemId]: willBeChecked }
     const newProgress = { ...localProgress, voReportChecks: updatedChecks }
 
@@ -336,20 +340,25 @@ export function TaskCard({ task, columnId, onToggleEpisode, onToggleAllEpisodes,
       const charNormKey = parts[0]?.toLowerCase() || ""
       const originalStatus = parts[1] || ""
       const itemEps = parts[2]?.trim() || ""
+      const itemLineId = parts[3]?.trim() || ""
       const isBeluman = originalStatus === "Beluman"
 
       const updatedLines = localScriptData.lines.map((line) => {
-        const lineChar = (line.character || "").trim()
-        const correctChar = (line.correctCharacter || "").trim()
-        const targetChar = line.status === "Wrong Cast" && correctChar !== "" ? correctChar : lineChar
-        const normChar = normalizeCharKey(targetChar)
-        const lineIssueStatus = (line.previousStatus || line.status).trim()
-        const lineEps = (line.eps || "").trim()
+        if (itemLineId) {
+          if (line.id !== itemLineId) return line
+        } else {
+          const lineChar = (line.character || "").trim()
+          const correctChar = (line.correctCharacter || "").trim()
+          const targetChar = line.status === "Wrong Cast" && correctChar !== "" ? correctChar : lineChar
+          const normChar = normalizeCharKey(targetChar)
+          const lineIssueStatus = getLineIssueStatus(line)
+          const lineEps = (line.eps || "").trim()
 
-        if (normChar !== charNormKey) return line
-        if (lineIssueStatus.toLowerCase() !== originalStatus.toLowerCase()) return line
-        if (!isBeluman && itemEps) {
-          if (lineEps !== itemEps && Number(lineEps) !== Number(itemEps)) return line
+          if (normChar !== charNormKey) return line
+          if (!lineIssueStatus || lineIssueStatus.toLowerCase() !== originalStatus.toLowerCase()) return line
+          if (!isBeluman && itemEps) {
+            if (lineEps !== itemEps && Number(lineEps) !== Number(itemEps)) return line
+          }
         }
 
         if (willBeChecked) {
@@ -358,7 +367,7 @@ export function TaskCard({ task, columnId, onToggleEpisode, onToggleAllEpisodes,
             return {
               ...line,
               status: "Inputted" as ScriptLineStatus,
-              previousStatus: (line.previousStatus || line.status) as ScriptLineStatus,
+              previousStatus: getNextPreviousStatus(line, "Inputted"),
             }
           }
         } else {
@@ -1390,7 +1399,7 @@ export function TaskCard({ task, columnId, onToggleEpisode, onToggleAllEpisodes,
                     <input
                       type="checkbox"
                       checked={isChecked}
-                      onChange={() => handleToggleVoReportCheck(item.id)}
+                      onChange={() => handleToggleVoReportCheck(item.id, isChecked)}
                       className="rounded text-emerald-600 focus:ring-emerald-500 w-3.5 h-3.5 cursor-pointer accent-emerald-600 flex-shrink-0 ml-1"
                     />
                   </label>
