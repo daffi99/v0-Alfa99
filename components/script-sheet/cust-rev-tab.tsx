@@ -19,8 +19,14 @@ import {
 import type {
   CustomerRevisionItem,
   CustomerRevisionRound,
+  ScriptLine,
 } from "../script-wizard-modal"
-import { normalizeCharKey } from "./utils"
+import {
+  formatDisplayTiming,
+  formatToFullTimecode,
+  normalizeCharKey,
+} from "./utils"
+import { resolveBatchTimeForCustRevItem } from "./cust-rev-utils"
 import { PasteCustRevModal } from "./modals/paste-cust-rev-modal"
 
 type CustRevStatusFilter =
@@ -38,20 +44,39 @@ const STATUS_FILTER_LABELS: Record<CustRevStatusFilter, string> = {
   finished: "Finished",
   needs_verify: "Needs Verify",
   verified: "Verified",
-  claude_pending: "Claude: Pending",
-  claude_done: "Claude: Done",
+  claude_pending: "Status: Pending",
+  claude_done: "Status: Done",
 }
+
+const CUST_REV_STATUS_OPTIONS = ["Pending", "Done"] as const
 
 interface CustRevTabProps {
   rounds: CustomerRevisionRound[]
+  scriptLines: ScriptLine[]
   characterColors: Record<string, React.CSSProperties>
+  getTimelineBatchTime?: (line: ScriptLine) => string | null
   onUpdateRounds: (updatedRounds: CustomerRevisionRound[]) => void
   onJumpToTimecode: (item: CustomerRevisionItem) => void
 }
 
+function getNormalizedEpKey(ep: string): string {
+  const trimmed = (ep || "").trim()
+  if (!trimmed) return "Unknown"
+  return /^\d+$/.test(trimmed) ? trimmed.padStart(3, "0") : trimmed
+}
+
+function getNumericEpSortValue(ep: string): number {
+  const digits = (ep || "").replace(/\D/g, "")
+  if (!digits) return Number.MAX_SAFE_INTEGER
+  const num = parseInt(digits, 10)
+  return Number.isNaN(num) ? Number.MAX_SAFE_INTEGER : num
+}
+
 export function CustRevTab({
   rounds,
+  scriptLines,
   characterColors,
+  getTimelineBatchTime,
   onUpdateRounds,
   onJumpToTimecode,
 }: CustRevTabProps) {
@@ -67,6 +92,15 @@ export function CustRevTab({
   const [confirmDeleteRoundId, setConfirmDeleteRoundId] = useState<string | null>(null)
   const [editingRoundId, setEditingRoundId] = useState<string | null>(null)
   const [editingRoundName, setEditingRoundName] = useState("")
+  const [copiedBatchItemId, setCopiedBatchItemId] = useState<string | null>(null)
+
+  const [openItemStatusMenu, setOpenItemStatusMenu] = useState<{
+    roundId: string
+    itemId: string
+    top: number
+    left: number
+    currentStatus: string
+  } | null>(null)
 
   const [pasteModal, setPasteModal] = useState<{
     isOpen: boolean
@@ -182,7 +216,7 @@ export function CustRevTab({
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim()
-      const haystack = `${item.no} ${item.ep} ${item.timecode} ${item.issue} ${item.character} ${item.actor} ${item.line} ${item.status}`.toLowerCase()
+      const haystack = `${item.no} ${item.ep} ${item.timecode} ${item.batchTime || ""} ${item.issue} ${item.character} ${item.actor} ${item.line} ${item.status}`.toLowerCase()
       if (!haystack.includes(q)) return false
     }
 
@@ -249,6 +283,30 @@ export function CustRevTab({
       }
     })
     onUpdateRounds(updated)
+  }
+
+  const handleUpdateItemStatus = (roundId: string, itemId: string, nextStatus: string) => {
+    const updated = rounds.map((round) => {
+      if (round.id !== roundId) return round
+      return {
+        ...round,
+        items: round.items.map((item) =>
+          item.id === itemId ? { ...item, status: nextStatus } : item
+        ),
+      }
+    })
+    onUpdateRounds(updated)
+    setOpenItemStatusMenu(null)
+  }
+
+  const handleCopyBatchTime = (itemId: string, rawBatchTime: string) => {
+    if (!rawBatchTime || rawBatchTime === "-") return
+    const tc = formatToFullTimecode(rawBatchTime)
+    if (tc && typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(tc)
+      setCopiedBatchItemId(itemId)
+      setTimeout(() => setCopiedBatchItemId((prev) => (prev === itemId ? null : prev)), 1500)
+    }
   }
 
   const handleDeleteRound = (roundId: string) => {
@@ -521,6 +579,24 @@ export function CustRevTab({
           rounds.map((round) => {
             const isCollapsed = Boolean(collapsedRounds[round.id])
             const filteredItems = round.items.filter(matchesFilters)
+
+            // Group rows cleanly by episode (ascending), preserving item order within each episode
+            const groupedItems = filteredItems
+              .map((item, originalIndex) => ({ item, originalIndex }))
+              .sort((a, b) => {
+                const epDiff =
+                  getNumericEpSortValue(a.item.ep) - getNumericEpSortValue(b.item.ep)
+                if (epDiff !== 0) return epDiff
+                return a.originalIndex - b.originalIndex
+              })
+              .map((entry) => entry.item)
+
+            const epCountMap = new Map<string, number>()
+            groupedItems.forEach((item) => {
+              const key = getNormalizedEpKey(item.ep)
+              epCountMap.set(key, (epCountMap.get(key) || 0) + 1)
+            })
+
             const verifiedInRound = round.items.filter((i) => i.verified).length
             const finishedInRound = round.items.filter((i) => i.finished).length
             const allFinished = round.items.length > 0 && finishedInRound === round.items.length
@@ -589,7 +665,7 @@ export function CustRevTab({
 
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-background border font-semibold text-muted-foreground">
                       {hasActiveFilter
-                        ? `${filteredItems.length}/${round.items.length} shown`
+                        ? `${groupedItems.length}/${round.items.length} shown`
                         : `${round.items.length} items`}
                     </span>
 
@@ -659,6 +735,12 @@ export function CustRevTab({
                           <th className="p-2 w-12 text-center border-r">No</th>
                           <th className="p-2 w-14 text-center border-r">Ep</th>
                           <th className="p-2 w-24 text-center border-r">Timecode</th>
+                          <th
+                            className="p-2 w-24 text-center border-r"
+                            title="Batch timecode auto-matched from Script Lines (or '-' if unavailable)"
+                          >
+                            Batch
+                          </th>
                           <th className="p-2 min-w-[170px] border-r">Issue</th>
                           <th className="p-2 min-w-[120px] border-r">Character</th>
                           <th className="p-2 min-w-[120px] border-r">Actor</th>
@@ -679,102 +761,189 @@ export function CustRevTab({
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {filteredItems.map((item) => {
+                        {groupedItems.map((item, idx) => {
+                          const currentEps = getNormalizedEpKey(item.ep)
+                          const prevEps =
+                            idx > 0 ? getNormalizedEpKey(groupedItems[idx - 1].ep) : null
+                          const showDivider = idx === 0 || currentEps !== prevEps
+                          const countInEp = epCountMap.get(currentEps) || 0
+
                           const charStyle = !item.finished
                             ? resolveCharacterStyle(item.character)
                             : undefined
                           const isClaudeDone = item.status.toLowerCase() === "done"
-                          const paddedEp = item.ep.trim()
-                            ? /^\d+$/.test(item.ep.trim())
-                              ? item.ep.trim().padStart(3, "0")
-                              : item.ep.trim()
-                            : "-"
+
+                          const resolvedBatch = resolveBatchTimeForCustRevItem(item, scriptLines)
+                          const displayBatch =
+                            resolvedBatch.batchTime !== "-"
+                              ? formatDisplayTiming(resolvedBatch.batchTime)
+                              : "-"
+                          const timelineBatch =
+                            resolvedBatch.matchedLine && getTimelineBatchTime
+                              ? getTimelineBatchTime(resolvedBatch.matchedLine)
+                              : null
+                          const copyTargetBatch = timelineBatch || resolvedBatch.batchTime
+                          const batchTooltip =
+                            resolvedBatch.source === "claude"
+                              ? "Batch timecode from Claude paste — click to copy"
+                              : resolvedBatch.source === "exact" && resolvedBatch.matchedLine
+                              ? `Matched Script Lines (EP ${currentEps} @ ${formatDisplayTiming(
+                                  resolvedBatch.matchedLine.startTime
+                                )}) — click to copy`
+                              : resolvedBatch.source === "nearest" && resolvedBatch.matchedLine
+                              ? `Matched nearest line in EP ${currentEps} (${formatDisplayTiming(
+                                  resolvedBatch.matchedLine.startTime
+                                )}) — click to copy`
+                              : "No batch timecode found in Script Lines"
 
                           return (
-                            <tr
-                              key={item.id}
-                              style={charStyle}
-                              className={`transition-colors ${
-                                item.finished
-                                  ? "bg-emerald-100/90 dark:bg-emerald-950/60 hover:bg-emerald-200/80 dark:hover:bg-emerald-900/70"
-                                  : "hover:brightness-95 dark:hover:brightness-125"
-                              }`}
-                            >
-                              <td className="p-2 text-center border-r font-mono text-[11px] font-semibold">
-                                {item.no || "-"}
-                              </td>
-                              <td className="p-2 text-center border-r font-mono text-[11px] font-bold">
-                                {paddedEp}
-                              </td>
-                              <td className="p-1.5 text-center border-r font-mono text-[11px]">
-                                {item.timecode && item.timecode !== "-" ? (
+                            <React.Fragment key={item.id}>
+                              {showDivider && (
+                                <tr className="bg-indigo-50/80 dark:bg-indigo-950/50 border-y-2 border-indigo-200 dark:border-indigo-800">
+                                  <td colSpan={11} className="px-3 py-1.5">
+                                    <div className="flex items-center gap-2">
+                                      <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-mono font-bold text-xs shadow-xs">
+                                        EPISODE {currentEps}
+                                      </span>
+                                      <span className="text-xs font-semibold text-indigo-900 dark:text-indigo-200">
+                                        {countInEp} {countInEp === 1 ? "item" : "items"} in this episode
+                                      </span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                              <tr
+                                style={charStyle}
+                                className={`transition-colors ${
+                                  item.finished
+                                    ? "bg-emerald-100/90 dark:bg-emerald-950/60 hover:bg-emerald-200/80 dark:hover:bg-emerald-900/70"
+                                    : "hover:brightness-95 dark:hover:brightness-125"
+                                }`}
+                              >
+                                <td className="p-2 text-center border-r font-mono text-[11px] font-semibold">
+                                  {item.no || "-"}
+                                </td>
+                                <td className="p-2 text-center border-r font-mono text-[11px] font-bold">
+                                  {currentEps === "Unknown" ? "-" : currentEps}
+                                </td>
+                                <td className="p-1.5 text-center border-r font-mono text-[11px]">
+                                  {item.timecode && item.timecode !== "-" ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onJumpToTimecode(item)}
+                                      className="px-2 py-0.5 rounded bg-background/80 hover:bg-primary hover:text-primary-foreground border border-border/70 font-mono font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shadow-2xs active:scale-95"
+                                      title="Click to jump to this timecode (or nearest) in Script Lines"
+                                    >
+                                      <span>{item.timecode}</span>
+                                      <ArrowUpRight className="w-3 h-3 opacity-70" />
+                                    </button>
+                                  ) : (
+                                    "-"
+                                  )}
+                                </td>
+                                <td className="p-1.5 text-center border-r font-mono text-[11px]">
+                                  {displayBatch !== "-" ? (
+                                    <div className="inline-flex flex-col items-center">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCopyBatchTime(item.id, copyTargetBatch)}
+                                        className="px-2 py-0.5 rounded bg-background/80 hover:bg-muted border border-border/70 font-mono font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shadow-2xs active:scale-95"
+                                        title={batchTooltip}
+                                      >
+                                        <span>{displayBatch}</span>
+                                        {copiedBatchItemId === item.id && (
+                                          <Check className="w-3 h-3 text-emerald-600 flex-shrink-0" />
+                                        )}
+                                      </button>
+                                      {timelineBatch && (
+                                        <span
+                                          className="text-[9px] text-purple-700 dark:text-purple-400 font-mono font-medium leading-tight mt-0.5"
+                                          title={`Timeline offset: ${timelineBatch}`}
+                                        >
+                                          {timelineBatch}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-muted-foreground/60" title={batchTooltip}>
+                                      -
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="p-2 border-r text-xs font-medium text-foreground">
+                                  {item.issue || "-"}
+                                </td>
+                                <td className="p-2 border-r text-xs font-bold text-foreground whitespace-nowrap">
+                                  {item.character || "-"}
+                                </td>
+                                <td className="p-2 border-r text-xs text-foreground/90 whitespace-nowrap">
+                                  {item.actor || "-"}
+                                </td>
+                                <td className="p-2 border-r text-xs text-foreground leading-relaxed">
+                                  {item.line || "-"}
+                                </td>
+                                <td className="p-2 text-center border-r">
                                   <button
                                     type="button"
-                                    onClick={() => onJumpToTimecode(item)}
-                                    className="px-2 py-0.5 rounded bg-background/80 hover:bg-primary hover:text-primary-foreground border border-border/70 font-mono font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shadow-2xs active:scale-95"
-                                    title="Click to jump to this timecode (or nearest) in Script Lines"
+                                    onClick={(e) => {
+                                      const rect = e.currentTarget.getBoundingClientRect()
+                                      setOpenItemStatusMenu((prev) =>
+                                        prev &&
+                                        prev.roundId === round.id &&
+                                        prev.itemId === item.id
+                                          ? null
+                                          : {
+                                              roundId: round.id,
+                                              itemId: item.id,
+                                              top: rect.bottom + 4,
+                                              left: Math.min(rect.left, window.innerWidth - 140),
+                                              currentStatus: item.status || "Pending",
+                                            }
+                                      )
+                                    }}
+                                    className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold border cursor-pointer transition-all active:scale-95 ${
+                                      isClaudeDone
+                                        ? "bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200/80 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-700"
+                                        : "bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200/80 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700"
+                                    }`}
+                                    title="Click to change status"
                                   >
-                                    <span>{item.timecode}</span>
-                                    <ArrowUpRight className="w-3 h-3 opacity-70" />
+                                    <span>{item.status || "Pending"}</span>
+                                    <ChevronDown className="w-2.5 h-2.5 opacity-75" />
                                   </button>
-                                ) : (
-                                  "-"
-                                )}
-                              </td>
-                              <td className="p-2 border-r text-xs font-medium text-foreground">
-                                {item.issue || "-"}
-                              </td>
-                              <td className="p-2 border-r text-xs font-bold text-foreground whitespace-nowrap">
-                                {item.character || "-"}
-                              </td>
-                              <td className="p-2 border-r text-xs text-foreground/90 whitespace-nowrap">
-                                {item.actor || "-"}
-                              </td>
-                              <td className="p-2 border-r text-xs text-foreground leading-relaxed">
-                                {item.line || "-"}
-                              </td>
-                              <td className="p-2 text-center border-r">
-                                <span
-                                  className={`inline-block text-[10px] px-2 py-0.5 rounded-full font-bold border ${
-                                    isClaudeDone
-                                      ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-700"
-                                      : "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700"
-                                  }`}
-                                >
-                                  {item.status || "Pending"}
-                                </span>
-                              </td>
-                              <td className="p-2 text-center border-r">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(item.verified)}
-                                  onChange={() =>
-                                    handleToggleItemCheck(round.id, item.id, "verified")
-                                  }
-                                  className="w-4 h-4 rounded cursor-pointer accent-sky-600"
-                                  title="Verify: status is Done & VO file exists"
-                                  aria-label={`Verify line ${item.no} (${item.character})`}
-                                />
-                              </td>
-                              <td className="p-2 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(item.finished)}
-                                  onChange={() =>
-                                    handleToggleItemCheck(round.id, item.id, "finished")
-                                  }
-                                  className="w-4 h-4 rounded cursor-pointer accent-emerald-600"
-                                  title="Finished: customer revision completed"
-                                  aria-label={`Finish line ${item.no} (${item.character})`}
-                                />
-                              </td>
-                            </tr>
+                                </td>
+                                <td className="p-2 text-center border-r">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(item.verified)}
+                                    onChange={() =>
+                                      handleToggleItemCheck(round.id, item.id, "verified")
+                                    }
+                                    className="w-4 h-4 rounded cursor-pointer accent-sky-600"
+                                    title="Verify: status is Done & VO file exists"
+                                    aria-label={`Verify line ${item.no} (${item.character})`}
+                                  />
+                                </td>
+                                <td className="p-2 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(item.finished)}
+                                    onChange={() =>
+                                      handleToggleItemCheck(round.id, item.id, "finished")
+                                    }
+                                    className="w-4 h-4 rounded cursor-pointer accent-emerald-600"
+                                    title="Finished: customer revision completed"
+                                    aria-label={`Finish line ${item.no} (${item.character})`}
+                                  />
+                                </td>
+                              </tr>
+                            </React.Fragment>
                           )
                         })}
-                        {filteredItems.length === 0 && (
+                        {groupedItems.length === 0 && (
                           <tr>
                             <td
-                              colSpan={10}
+                              colSpan={11}
                               className="p-6 text-center text-xs text-muted-foreground bg-background"
                             >
                               No items in {round.name} match the current filter.
@@ -790,6 +959,53 @@ export function CustRevTab({
           })
         )}
       </div>
+
+      {/* Fixed Status Popover Menu (never clipped by table overflow) */}
+      {openItemStatusMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-50"
+            onClick={() => setOpenItemStatusMenu(null)}
+          />
+          <div
+            style={{ top: `${openItemStatusMenu.top}px`, left: `${openItemStatusMenu.left}px` }}
+            className="fixed z-50 w-32 bg-card border border-border rounded-lg shadow-xl p-1 space-y-0.5 animate-in fade-in zoom-in-95 duration-100"
+          >
+            {CUST_REV_STATUS_OPTIONS.map((statusOpt) => {
+              const isSelected =
+                openItemStatusMenu.currentStatus.toLowerCase() === statusOpt.toLowerCase()
+              const isDoneOpt = statusOpt === "Done"
+              return (
+                <button
+                  key={statusOpt}
+                  type="button"
+                  onClick={() =>
+                    handleUpdateItemStatus(
+                      openItemStatusMenu.roundId,
+                      openItemStatusMenu.itemId,
+                      statusOpt
+                    )
+                  }
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                    isSelected ? "bg-primary/10 text-primary" : "hover:bg-muted text-foreground"
+                  }`}
+                >
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                      isDoneOpt
+                        ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-700"
+                        : "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700"
+                    }`}
+                  >
+                    {statusOpt}
+                  </span>
+                  {isSelected && <Check className="w-3.5 h-3.5 text-primary" />}
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
 
       {/* Paste Customer Revision Modal */}
       <PasteCustRevModal

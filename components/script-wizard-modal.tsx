@@ -42,6 +42,7 @@ export interface CustomerRevisionItem {
   no: string
   ep: string
   timecode: string
+  batchTime?: string
   issue: string
   character: string
   actor: string

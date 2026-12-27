@@ -66,27 +66,84 @@ function splitMarkdownRow(line: string): string[] {
   return trimmed.split("|").map((c) => stripMarkdownEmphasis(c))
 }
 
-function buildItemFromCols(cols: string[], idx: number, batchPrefix: string): CustomerRevisionItem | null {
+interface HeaderIndices {
+  no?: number
+  ep?: number
+  timecode?: number
+  batchTime?: number
+  issue?: number
+  character?: number
+  actor?: number
+  line?: number
+  status?: number
+}
+
+function extractHeaderIndices(cols: string[]): HeaderIndices | null {
+  if (!isHeaderRow(cols)) return null
+  const map: HeaderIndices = {}
+  cols.forEach((raw, idx) => {
+    const c = raw.toLowerCase().trim()
+    if (c === "no" || c === "#") map.no = idx
+    else if (c === "ep" || c === "eps" || c === "episode") map.ep = idx
+    else if (c.includes("batch")) map.batchTime = idx
+    else if (c.includes("timecode") || c === "time") map.timecode = idx
+    else if (c.includes("issue")) map.issue = idx
+    else if (c.includes("character") || c === "char") map.character = idx
+    else if (c.includes("actor") || c === "va" || c === "artist") map.actor = idx
+    else if (c === "line" || c.includes("script")) map.line = idx
+    else if (c.includes("status")) map.status = idx
+  })
+  return map
+}
+
+function buildItemFromCols(
+  cols: string[],
+  idx: number,
+  batchPrefix: string,
+  headerMap: HeaderIndices | null
+): CustomerRevisionItem | null {
   if (cols.length < 4) return null
   if (isHeaderRow(cols)) return null
 
   let no = ""
   let ep = ""
   let timecode = ""
+  let batchTime = ""
   let issue = ""
   let character = ""
   let actor = ""
   let line = ""
   let status = "Pending"
 
-  if (cols.length >= 8) {
+  if (headerMap && headerMap.timecode !== undefined && headerMap.character !== undefined) {
+    no = headerMap.no !== undefined ? cols[headerMap.no] || "" : String(idx + 1)
+    ep = headerMap.ep !== undefined ? cols[headerMap.ep] || "" : ""
+    timecode = cols[headerMap.timecode] || ""
+    batchTime = headerMap.batchTime !== undefined ? cols[headerMap.batchTime] || "" : ""
+    issue = headerMap.issue !== undefined ? cols[headerMap.issue] || "" : ""
+    character = cols[headerMap.character] || ""
+    actor = headerMap.actor !== undefined ? cols[headerMap.actor] || "" : ""
+    line = headerMap.line !== undefined ? cols[headerMap.line] || "" : ""
+    status = headerMap.status !== undefined ? cols[headerMap.status] || "Pending" : "Pending"
+  } else if (cols.length >= 9 && (isTimecodeLike(cols[3]) || cols[3] === "-")) {
+    // 9-column format with Batch column after Timecode:
+    // No | Ep | Timecode | Batch | Issue | Character | Actor | Line | Status
+    no = cols[0]
+    ep = cols[1]
+    timecode = cols[2]
+    batchTime = cols[3]
+    issue = cols[4]
+    character = cols[5]
+    actor = cols[6]
+    line = cols.length > 9 ? cols.slice(7, cols.length - 1).join(" ").trim() : cols[7]
+    status = cols[cols.length - 1] || "Pending"
+  } else if (cols.length >= 8) {
     no = cols[0]
     ep = cols[1]
     timecode = cols[2]
     issue = cols[3]
     character = cols[4]
     actor = cols[5]
-    // If extra tabs existed inside Line, join middle columns and keep last as Status
     line = cols.length > 8 ? cols.slice(6, cols.length - 1).join(" ").trim() : cols[6]
     status = cols[cols.length - 1] || "Pending"
   } else if (cols.length === 7) {
@@ -127,12 +184,14 @@ function buildItemFromCols(cols: string[], idx: number, batchPrefix: string): Cu
   if (!ep && !timecode && !issue && !character && !line) return null
 
   const normalizedStatus = stripMarkdownEmphasis(status) || "Pending"
+  const cleanBatchTime = stripMarkdownEmphasis(batchTime)
 
   return {
     id: `${batchPrefix}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
     no: stripMarkdownEmphasis(no) || String(idx + 1),
     ep: stripMarkdownEmphasis(ep),
     timecode: stripMarkdownEmphasis(timecode),
+    batchTime: cleanBatchTime && cleanBatchTime !== "-" ? cleanBatchTime : undefined,
     issue: stripMarkdownEmphasis(issue),
     character: stripMarkdownEmphasis(character),
     actor: stripMarkdownEmphasis(actor),
@@ -161,12 +220,18 @@ export function parseClaudeRevisionTable(rawText: string): CustomerRevisionItem[
   const isMarkdownTable = pipeLines.length >= 2 && pipeLines.length >= nonEmptyLines.length * 0.6
 
   const items: CustomerRevisionItem[] = []
+  let headerMap: HeaderIndices | null = null
 
   if (isMarkdownTable) {
     nonEmptyLines.forEach((rawLine) => {
       if (!rawLine.includes("|") || isMarkdownSeparatorRow(rawLine)) return
       const cols = splitMarkdownRow(rawLine)
-      const parsed = buildItemFromCols(cols, items.length, batchPrefix)
+      const detectedHeader = extractHeaderIndices(cols)
+      if (detectedHeader) {
+        headerMap = detectedHeader
+        return
+      }
+      const parsed = buildItemFromCols(cols, items.length, batchPrefix, headerMap)
       if (parsed) items.push(parsed)
     })
     return items
@@ -177,7 +242,12 @@ export function parseClaudeRevisionTable(rawText: string): CustomerRevisionItem[
   mergedRows.forEach((rowStr) => {
     if (!rowStr.trim()) return
     const cols = rowStr.split("\t").map((c) => stripMarkdownEmphasis(c))
-    const parsed = buildItemFromCols(cols, items.length, batchPrefix)
+    const detectedHeader = extractHeaderIndices(cols)
+    if (detectedHeader) {
+      headerMap = detectedHeader
+      return
+    }
+    const parsed = buildItemFromCols(cols, items.length, batchPrefix, headerMap)
     if (parsed) items.push(parsed)
   })
 
@@ -222,6 +292,7 @@ export function findClosestScriptLine(
     line: ScriptLine
     index: number
     timeDiff: number
+    startDiff: number
     charMatch: boolean
     textMatch: boolean
   }
@@ -245,6 +316,11 @@ export function findClosestScriptLine(
       }
     }
 
+    const startDiff =
+      targetSec !== null && startSec !== null
+        ? Math.abs(targetSec - startSec)
+        : Number.MAX_SAFE_INTEGER
+
     const lineCharNorm = normalizeCharKey(line.character || "")
     const charMatch = Boolean(targetCharNorm && lineCharNorm && lineCharNorm === targetCharNorm)
 
@@ -255,7 +331,7 @@ export function findClosestScriptLine(
         (lineTextNorm.includes(targetLineNorm) || targetLineNorm.includes(lineTextNorm))
     )
 
-    return { line, index, timeDiff, charMatch, textMatch }
+    return { line, index, timeDiff, startDiff, charMatch, textMatch }
   })
 
   // Find smallest overall time difference first
@@ -271,6 +347,8 @@ export function findClosestScriptLine(
   pool.sort((a, b) => {
     if (a.timeDiff !== b.timeDiff) return a.timeDiff - b.timeDiff
     if (a.charMatch !== b.charMatch) return a.charMatch ? -1 : 1
+    // Tie-break overlapping ranges (e.g., 01:19-01:21 vs 01:21-01:22 at 01:21) by closest startTime
+    if (a.startDiff !== b.startDiff) return a.startDiff - b.startDiff
     if (a.textMatch !== b.textMatch) return a.textMatch ? -1 : 1
     return a.index - b.index
   })
@@ -284,5 +362,45 @@ export function findClosestScriptLine(
     matchedEpisode,
     exactMatch: matchedEpisode && hasValidDiff && best.timeDiff === 0,
     timeDiffSeconds: hasValidDiff ? best.timeDiff : null,
+  }
+}
+
+export interface ResolvedBatchTime {
+  batchTime: string
+  source: "claude" | "exact" | "nearest" | "none"
+  matchedLine: ScriptLine | null
+  timeDiffSeconds?: number | null
+}
+
+/**
+ * Resolve the Batch timecode for a Customer Revision item:
+ * 1. Use explicit batchTime pasted from Claude if provided.
+ * 2. Otherwise look up the exact or nearest line in Script Lines for the same episode.
+ * 3. Fall back to "-" when unavailable.
+ */
+export function resolveBatchTimeForCustRevItem(
+  item: Pick<CustomerRevisionItem, "ep" | "timecode" | "batchTime" | "character" | "line">,
+  lines: ScriptLine[]
+): ResolvedBatchTime {
+  const pastedBatch = (item.batchTime || "").trim()
+  if (pastedBatch && pastedBatch !== "-") {
+    return { batchTime: pastedBatch, source: "claude", matchedLine: null }
+  }
+
+  const matched = findClosestScriptLine(item, lines)
+  if (!matched || !matched.matchedEpisode) {
+    return { batchTime: "-", source: "none", matchedLine: null }
+  }
+
+  const rawBatch = (matched.line.batchTime || "").trim()
+  if (!rawBatch || rawBatch === "-") {
+    return { batchTime: "-", source: "none", matchedLine: matched.line }
+  }
+
+  return {
+    batchTime: rawBatch,
+    source: matched.exactMatch ? "exact" : "nearest",
+    matchedLine: matched.line,
+    timeDiffSeconds: matched.timeDiffSeconds,
   }
 }

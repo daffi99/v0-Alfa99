@@ -3691,7 +3691,28 @@ export function ScriptSheetModal({
           {activeTab === "cust_rev" && (
             <CustRevTab
               rounds={data.customerRevisions || []}
+              scriptLines={data.lines}
               characterColors={characterColors}
+              getTimelineBatchTime={(line) => {
+                if (!line.batchTime || line.batchTime === "-") return null
+                const lineEpNum = parseInt((line.eps || "").replace(/\D/g, ""), 10)
+                if (Number.isNaN(lineEpNum)) return null
+                const rangeIndex = distinctRanges.findIndex(
+                  (r) => lineEpNum >= r.start && lineEpNum <= r.end
+                )
+                const offsetSec = rangeIndex > 0 ? timeToSeconds(range1Duration) || 0 : 0
+                if (offsetSec <= 0) return null
+                const lineBatchSec = timeToSeconds(line.batchTime)
+                const baseSec = rangeBaseOffsets[rangeIndex] ?? 0
+                if (lineBatchSec === null) return null
+                const elapsedSec = Math.max(0, lineBatchSec - baseSec)
+                const finalTimelineSec = offsetSec + elapsedSec
+                const hasHours = line.batchTime.includes(":") && line.batchTime.split(":").length === 3
+                return secondsToTimeString(
+                  finalTimelineSec,
+                  hasHours || finalTimelineSec >= 3600
+                )
+              }}
               onUpdateRounds={handleUpdateCustomerRevisions}
               onJumpToTimecode={handleJumpToTimecodeFromCustRev}
             />

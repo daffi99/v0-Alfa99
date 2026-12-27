@@ -31,6 +31,7 @@ export function PasteCustRevModal({
   }, [isOpen, defaultRoundName])
 
   const parsedItems = useMemo(() => parseClaudeRevisionTable(pasteText), [pasteText])
+  const hasAnyBatch = useMemo(() => parsedItems.some((i) => Boolean(i.batchTime)), [parsedItems])
 
   const pendingCount = useMemo(
     () => parsedItems.filter((i) => i.status.toLowerCase() !== "done").length,
@@ -143,6 +144,7 @@ export function PasteCustRevModal({
                       <th className="p-1.5 w-10 text-center">No</th>
                       <th className="p-1.5 w-12 text-center">Ep</th>
                       <th className="p-1.5 w-16 text-center">Time</th>
+                      {hasAnyBatch && <th className="p-1.5 w-16 text-center">Batch</th>}
                       <th className="p-1.5">Issue</th>
                       <th className="p-1.5">Character</th>
                       <th className="p-1.5">Actor</th>
@@ -156,6 +158,9 @@ export function PasteCustRevModal({
                         <td className="p-1.5 text-center font-mono">{item.no}</td>
                         <td className="p-1.5 text-center font-mono">{item.ep}</td>
                         <td className="p-1.5 text-center font-mono">{item.timecode}</td>
+                        {hasAnyBatch && (
+                          <td className="p-1.5 text-center font-mono">{item.batchTime || "-"}</td>
+                        )}
                         <td className="p-1.5">{item.issue}</td>
                         <td className="p-1.5 font-semibold">{item.character}</td>
                         <td className="p-1.5 text-muted-foreground">{item.actor}</td>
@@ -168,7 +173,7 @@ export function PasteCustRevModal({
                     {parsedItems.length > 15 && (
                       <tr>
                         <td
-                          colSpan={8}
+                          colSpan={hasAnyBatch ? 9 : 8}
                           className="p-1.5 text-center text-muted-foreground bg-muted/20"
                         >
                           ...and {parsedItems.length - 15} more rows
