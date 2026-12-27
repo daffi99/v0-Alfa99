@@ -31,9 +31,21 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  ClipboardList,
 } from "lucide-react"
-import { normalizeMultilinesInQuotes, getDistinctEpisodeRanges, type ScriptData, type ScriptLine, type MasterArtistMapping, type ScriptLineStatus } from "./script-wizard-modal"
+import {
+  normalizeMultilinesInQuotes,
+  getDistinctEpisodeRanges,
+  type ScriptData,
+  type ScriptLine,
+  type MasterArtistMapping,
+  type ScriptLineStatus,
+  type CustomerRevisionItem,
+  type CustomerRevisionRound,
+} from "./script-wizard-modal"
 import { ScriptLineRow } from "./script-sheet/script-line-row"
+import { CustRevTab } from "./script-sheet/cust-rev-tab"
+import { findClosestScriptLine } from "./script-sheet/cust-rev-utils"
 import { EditPsModal } from "./script-sheet/modals/edit-ps-modal"
 import { EditArtistModal } from "./script-sheet/modals/edit-artist-modal"
 import { ResetVoaModal } from "./script-sheet/modals/reset-voa-modal"
@@ -106,7 +118,7 @@ export function ScriptSheetModal({
   episodeRanges,
   episodes,
 }: ScriptSheetModalProps) {
-  const [activeTab, setActiveTab] = useState<"lines" | "master" | "summary" | "episodes" | "report">("lines")
+  const [activeTab, setActiveTab] = useState<"lines" | "master" | "summary" | "episodes" | "report" | "cust_rev">("lines")
   const [data, setData] = useState<ScriptData>(scriptData)
   const dataRef = useRef(data)
   dataRef.current = data
@@ -122,6 +134,7 @@ export function ScriptSheetModal({
   const [isCheckVoMode, setIsCheckVoMode] = useState(false)
   const [isHideNotUsed, setIsHideNotUsed] = useState(false)
   const [isTogglingHideNotUsed, setIsTogglingHideNotUsed] = useState(false)
+  const [custRevJumpNotice, setCustRevJumpNotice] = useState<string | null>(null)
   const isNavigatingToLineRef = useRef<boolean>(false)
 
   const handleToggleHideNotUsed = () => {
@@ -211,11 +224,51 @@ export function ScriptSheetModal({
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT)
 
   useEffect(() => {
+    if (isNavigatingToLineRef.current) return
     setVisibleCount(INITIAL_VISIBLE_COUNT)
   }, [searchQuery, selectedCharacterFilter, selectedStatusFilter, isHideNotUsed])
 
   // Highlighted line ID when navigating from VOA report
   const [highlightedLineId, setHighlightedLineId] = useState<string | null>(null)
+
+  const handleUpdateCustomerRevisions = (updatedRounds: CustomerRevisionRound[]) => {
+    const updatedData: ScriptData = {
+      ...dataRef.current,
+      customerRevisions: updatedRounds,
+    }
+    setData(updatedData)
+    onSave(updatedData)
+  }
+
+  const handleJumpToTimecodeFromCustRev = (item: CustomerRevisionItem) => {
+    const matched = findClosestScriptLine(item, dataRef.current.lines)
+    if (!matched) {
+      setCustRevJumpNotice("No script lines available to jump to.")
+      setTimeout(() => setCustRevJumpNotice(null), 3000)
+      return
+    }
+
+    if (matched.line.status === "Not used" && isHideNotUsed) {
+      setIsHideNotUsed(false)
+    }
+
+    const epLabel = matched.line.eps ? `EP ${matched.line.eps.trim().padStart(3, "0")}` : "script"
+    const timeLabel = formatDisplayTiming(matched.line.startTime)
+    if (matched.exactMatch) {
+      setCustRevJumpNotice(`Jumped to ${epLabel} @ ${timeLabel} (${matched.line.character})`)
+    } else if (matched.matchedEpisode) {
+      setCustRevJumpNotice(
+        `Timecode ${item.timecode} not exact — jumped to nearest line in ${epLabel} (${timeLabel} • ${matched.line.character})`
+      )
+    } else {
+      setCustRevJumpNotice(
+        `EP ${item.ep} not found — jumped to nearest line in ${epLabel} (${timeLabel} • ${matched.line.character})`
+      )
+    }
+    setTimeout(() => setCustRevJumpNotice(null), 4000)
+
+    handleNavigateToScriptLine(matched.line.id)
+  }
 
   // Navigate to Script lines tab & auto-scroll to specified line
   const handleNavigateToScriptLine = (lineId?: string) => {
@@ -2216,10 +2269,51 @@ export function ScriptSheetModal({
           >
             <Users className="w-3.5 h-3.5" /> Master Artist ({data.masterArtists.length})
           </button>
+
+          <button
+            onClick={() => setActiveTab("cust_rev")}
+            className={`px-3 py-2 text-xs font-medium border-b-2 flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              activeTab === "cust_rev"
+                ? "border-primary text-primary font-semibold"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-rose-500" /> Cust Rev
+            {(() => {
+              const rounds = data.customerRevisions || []
+              const total = rounds.reduce((sum, r) => sum + r.items.length, 0)
+              const unfinished = rounds.reduce(
+                (sum, r) => sum + r.items.filter((i) => !i.finished).length,
+                0
+              )
+              if (total === 0) return null
+              return unfinished > 0 ? (
+                <span className="ml-1 px-1.5 py-0.2 bg-rose-500 text-white rounded-full text-[10px] font-bold">
+                  {unfinished}
+                </span>
+              ) : (
+                <span className="ml-1 px-1.5 py-0.2 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
+                  ✓ {total}
+                </span>
+              )
+            })()}
+          </button>
         </div>
 
         {/* Tab Content Container */}
         <div className="flex-1 overflow-hidden p-4 flex flex-col bg-background relative">
+          {custRevJumpNotice && activeTab === "lines" && (
+            <div className="mb-2 px-3 py-1.5 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-medium flex items-center justify-between animate-in fade-in duration-150">
+              <span>{custRevJumpNotice}</span>
+              <button
+                type="button"
+                onClick={() => setCustRevJumpNotice(null)}
+                className="p-0.5 hover:bg-amber-200/50 rounded cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* Subtle loading overlay when toggling Hide Not Used */}
           {isTogglingHideNotUsed && (
             <div className="absolute inset-0 z-40 bg-background/60 backdrop-blur-xs flex items-center justify-center animate-in fade-in duration-100">
@@ -3591,6 +3685,16 @@ export function ScriptSheetModal({
                 </table>
               </div>
             </div>
+          )}
+
+          {/* TAB 6: CUSTOMER REVISIONS */}
+          {activeTab === "cust_rev" && (
+            <CustRevTab
+              rounds={data.customerRevisions || []}
+              characterColors={characterColors}
+              onUpdateRounds={handleUpdateCustomerRevisions}
+              onJumpToTimecode={handleJumpToTimecodeFromCustRev}
+            />
           )}
         </div>
 
