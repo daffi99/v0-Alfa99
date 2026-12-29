@@ -4,9 +4,22 @@ import React, { useId } from "react"
 
 export type AnimatedCheckboxColor = "sky" | "emerald"
 
-const COLOR_VAR_MAP: Record<AnimatedCheckboxColor, string> = {
-  sky: "#0284c7",
-  emerald: "#059669",
+const COLOR_THEME_MAP: Record<
+  AnimatedCheckboxColor,
+  { accent: string; active: string; focusRing: string; focusRingOuter: string }
+> = {
+  sky: {
+    accent: "#0284c7",
+    active: "#0369a1",
+    focusRing: "rgba(2, 132, 199, 0.45)",
+    focusRingOuter: "rgba(2, 132, 199, 0.25)",
+  },
+  emerald: {
+    accent: "#059669",
+    active: "#047857",
+    focusRing: "rgba(5, 150, 105, 0.45)",
+    focusRingOuter: "rgba(5, 150, 105, 0.25)",
+  },
 }
 
 interface AnimatedCheckboxProps {
@@ -20,28 +33,32 @@ interface AnimatedCheckboxProps {
 }
 
 /**
- * Animated two-stroke checkmark checkbox styled after checkbox-wrapper-19,
- * with configurable accent color and full keyboard accessibility.
+ * Tactile animated checkbox styled after checkbox-wrapper-1,
+ * with configurable accent color and keyboard accessibility.
  */
 export function AnimatedCheckbox({
   checked,
   onChange,
   color = "emerald",
-  size = 18,
+  size = 15,
   title,
   ariaLabel,
   id,
 }: AnimatedCheckboxProps) {
   const generatedId = useId()
   const inputId = id || `cb-${generatedId}`
+  const theme = COLOR_THEME_MAP[color]
 
   return (
     <span
-      className="checkbox-wrapper-19"
+      className="checkbox-wrapper-1 relative"
       style={
         {
-          "--checkbox-height": `${size}px`,
-          "--cb-accent": COLOR_VAR_MAP[color],
+          fontSize: `${size}px`,
+          "--cb-accent": theme.accent,
+          "--cb-accent-active": theme.active,
+          "--cb-focus-ring": theme.focusRing,
+          "--cb-focus-ring-outer": theme.focusRingOuter,
         } as React.CSSProperties
       }
       title={title}
@@ -49,11 +66,12 @@ export function AnimatedCheckbox({
       <input
         type="checkbox"
         id={inputId}
+        className="substituted"
         checked={checked}
         onChange={onChange}
         aria-label={ariaLabel}
       />
-      <label htmlFor={inputId} className="check-box" />
+      <label htmlFor={inputId} />
     </span>
   )
 }
