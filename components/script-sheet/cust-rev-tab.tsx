@@ -28,6 +28,7 @@ import {
 } from "./utils"
 import { resolveBatchTimeForCustRevItem } from "./cust-rev-utils"
 import { PasteCustRevModal } from "./modals/paste-cust-rev-modal"
+import { AnimatedCheckbox } from "../ui/animated-checkbox"
 
 type CustRevStatusFilter =
   | "all"
@@ -913,27 +914,25 @@ export function CustRevTab({
                                   </button>
                                 </td>
                                 <td className="p-2 text-center border-r">
-                                  <input
-                                    type="checkbox"
+                                  <AnimatedCheckbox
                                     checked={Boolean(item.verified)}
                                     onChange={() =>
                                       handleToggleItemCheck(round.id, item.id, "verified")
                                     }
-                                    className="w-4 h-4 rounded cursor-pointer accent-sky-600"
+                                    color="sky"
                                     title="Verify: status is Done & VO file exists"
-                                    aria-label={`Verify line ${item.no} (${item.character})`}
+                                    ariaLabel={`Verify line ${item.no} (${item.character})`}
                                   />
                                 </td>
                                 <td className="p-2 text-center">
-                                  <input
-                                    type="checkbox"
+                                  <AnimatedCheckbox
                                     checked={Boolean(item.finished)}
                                     onChange={() =>
                                       handleToggleItemCheck(round.id, item.id, "finished")
                                     }
-                                    className="w-4 h-4 rounded cursor-pointer accent-emerald-600"
+                                    color="emerald"
                                     title="Finished: customer revision completed"
-                                    aria-label={`Finish line ${item.no} (${item.character})`}
+                                    ariaLabel={`Finish line ${item.no} (${item.character})`}
                                   />
                                 </td>
                               </tr>
