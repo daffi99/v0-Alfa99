@@ -1,9 +1,23 @@
 import {
   normalizeMultilinesInQuotes,
   type CustomerRevisionItem,
+  type ReplacementTextItem,
   type ScriptLine,
 } from "../script-wizard-modal"
 import { normalizeCharKey } from "./utils"
+
+export function getNormalizedEpKey(ep: string): string {
+  const trimmed = (ep || "").trim()
+  if (!trimmed) return "Unknown"
+  return /^\d+$/.test(trimmed) ? trimmed.padStart(3, "0") : trimmed
+}
+
+export function getNumericEpSortValue(ep: string): number {
+  const digits = (ep || "").replace(/\D/g, "")
+  if (!digits) return Number.MAX_SAFE_INTEGER
+  const num = parseInt(digits, 10)
+  return Number.isNaN(num) ? Number.MAX_SAFE_INTEGER : num
+}
 
 /**
  * Parse a timecode string (MM:SS, HH:MM:SS, or HH:MM:SS:FF) into seconds.
@@ -51,6 +65,15 @@ function isHeaderRow(cols: string[]): boolean {
   return (
     (joined.includes("timecode") || joined.includes("issue")) &&
     (joined.includes("character") || joined.includes("actor") || joined.includes("status"))
+  )
+}
+
+function isReplacementHeaderRow(cols: string[]): boolean {
+  const joined = cols.map((c) => c.toLowerCase()).join("|")
+  return (
+    joined.includes("original") ||
+    joined.includes("replacement") ||
+    (joined.includes("timecode") && (joined.includes("ep") || joined.includes("no")))
   )
 }
 
@@ -254,6 +277,150 @@ export function parseClaudeRevisionTable(rawText: string): CustomerRevisionItem[
   return items
 }
 
+interface ReplacementHeaderIndices {
+  no?: number
+  ep?: number
+  timecode?: number
+  batchTime?: number
+  originalText?: number
+  replacementText?: number
+}
+
+function extractReplacementHeaderIndices(cols: string[]): ReplacementHeaderIndices | null {
+  if (!isReplacementHeaderRow(cols)) return null
+  const map: ReplacementHeaderIndices = {}
+  cols.forEach((raw, idx) => {
+    const c = raw.toLowerCase().trim()
+    if (c === "no" || c === "#") map.no = idx
+    else if (c === "ep" || c === "eps" || c === "episode") map.ep = idx
+    else if (c.includes("batch")) map.batchTime = idx
+    else if (c.includes("timecode") || c === "time") map.timecode = idx
+    else if (c.includes("original")) map.originalText = idx
+    else if (c.includes("replacement") || c.includes("translated")) map.replacementText = idx
+  })
+  return map
+}
+
+function buildReplacementItemFromCols(
+  cols: string[],
+  idx: number,
+  batchPrefix: string,
+  headerMap: ReplacementHeaderIndices | null
+): ReplacementTextItem | null {
+  if (cols.length < 4) return null
+  if (isReplacementHeaderRow(cols)) return null
+
+  let no = ""
+  let ep = ""
+  let timecode = ""
+  let batchTime = ""
+  let originalText = ""
+  let replacementText = ""
+
+  if (
+    headerMap &&
+    headerMap.timecode !== undefined &&
+    headerMap.originalText !== undefined &&
+    headerMap.replacementText !== undefined
+  ) {
+    no = headerMap.no !== undefined ? cols[headerMap.no] || "" : String(idx + 1)
+    ep = headerMap.ep !== undefined ? cols[headerMap.ep] || "" : ""
+    timecode = cols[headerMap.timecode] || ""
+    batchTime = headerMap.batchTime !== undefined ? cols[headerMap.batchTime] || "" : ""
+    originalText = cols[headerMap.originalText] || ""
+    replacementText = cols[headerMap.replacementText] || ""
+  } else if (cols.length >= 6 && (isTimecodeLike(cols[3]) || cols[3] === "-")) {
+    // 6-column format with Batch: No | Ep | Timecode | Batch | Original Text | Replacement Text
+    no = cols[0]
+    ep = cols[1]
+    timecode = cols[2]
+    batchTime = cols[3]
+    originalText = cols[4]
+    replacementText = cols.slice(5).join(" ").trim()
+  } else if (cols.length >= 5) {
+    // Standard 5-column format: No | Ep | Timecode | Original Text | Replacement Text
+    no = cols[0]
+    ep = cols[1]
+    timecode = cols[2]
+    originalText = cols[3]
+    replacementText = cols.slice(4).join(" ").trim()
+  } else if (cols.length === 4 && isTimecodeLike(cols[1])) {
+    // 4-column format without `No`: Ep | Timecode | Original Text | Replacement Text
+    no = String(idx + 1)
+    ep = cols[0]
+    timecode = cols[1]
+    originalText = cols[2]
+    replacementText = cols[3]
+  } else {
+    return null
+  }
+
+  if (!ep && !timecode && !originalText && !replacementText) return null
+
+  const cleanBatchTime = stripMarkdownEmphasis(batchTime)
+
+  return {
+    id: `${batchPrefix}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+    no: stripMarkdownEmphasis(no) || String(idx + 1),
+    ep: stripMarkdownEmphasis(ep),
+    timecode: stripMarkdownEmphasis(timecode),
+    batchTime: cleanBatchTime && cleanBatchTime !== "-" ? cleanBatchTime : undefined,
+    originalText: stripMarkdownEmphasis(originalText).replace(/\s+/g, " ").trim(),
+    replacementText: stripMarkdownEmphasis(replacementText).replace(/\s+/g, " ").trim(),
+    done: false,
+  }
+}
+
+/**
+ * Parse a Replacement Text table (TSV or Markdown pipe format) with columns:
+ * No | Ep | Timecode | (optional Batch) | Original Text | Replacement Text
+ */
+export function parseReplacementTextTable(rawText: string): ReplacementTextItem[] {
+  if (!rawText || !rawText.trim()) return []
+
+  const rawLines = rawText.replace(/\r\n/g, "\n").split("\n")
+  const nonEmptyLines = rawLines.filter((l) => l.trim().length > 0)
+  if (nonEmptyLines.length === 0) return []
+
+  const batchPrefix = `reptext-${Date.now()}`
+
+  const pipeLines = nonEmptyLines.filter((l) => l.includes("|") && splitMarkdownRow(l).length >= 4)
+  const isMarkdownTable = pipeLines.length >= 2 && pipeLines.length >= nonEmptyLines.length * 0.6
+
+  const items: ReplacementTextItem[] = []
+  let headerMap: ReplacementHeaderIndices | null = null
+
+  if (isMarkdownTable) {
+    nonEmptyLines.forEach((rawLine) => {
+      if (!rawLine.includes("|") || isMarkdownSeparatorRow(rawLine)) return
+      const cols = splitMarkdownRow(rawLine)
+      const detectedHeader = extractReplacementHeaderIndices(cols)
+      if (detectedHeader) {
+        headerMap = detectedHeader
+        return
+      }
+      const parsed = buildReplacementItemFromCols(cols, items.length, batchPrefix, headerMap)
+      if (parsed) items.push(parsed)
+    })
+    return items
+  }
+
+  const mergedRows = normalizeMultilinesInQuotes(rawText)
+  mergedRows.forEach((rowStr) => {
+    if (!rowStr.trim()) return
+    const cols = rowStr.split("\t").map((c) => stripMarkdownEmphasis(c))
+    const detectedHeader = extractReplacementHeaderIndices(cols)
+    if (detectedHeader) {
+      headerMap = detectedHeader
+      return
+    }
+    const parsed = buildReplacementItemFromCols(cols, items.length, batchPrefix, headerMap)
+    if (parsed) items.push(parsed)
+  })
+
+  return items
+}
+
 export interface ClosestLineMatch {
   line: ScriptLine
   matchedEpisode: boolean
@@ -262,11 +429,11 @@ export interface ClosestLineMatch {
 }
 
 /**
- * Find the matching or closest ScriptLine for a CustomerRevisionItem by episode,
- * timecode, character name, and line text.
+ * Find the matching or closest ScriptLine by episode, timecode, optional character name,
+ * and optional line text.
  */
 export function findClosestScriptLine(
-  item: Pick<CustomerRevisionItem, "ep" | "timecode" | "character" | "line">,
+  item: { ep: string; timecode: string; character?: string; line?: string },
   lines: ScriptLine[]
 ): ClosestLineMatch | null {
   if (!lines || lines.length === 0) return null
@@ -285,7 +452,7 @@ export function findClosestScriptLine(
   const candidates = matchedEpisode ? episodeLines : lines
 
   const targetSec = parseTimecodeToSeconds(item.timecode)
-  const targetCharNorm = normalizeCharKey(item.character)
+  const targetCharNorm = normalizeCharKey(item.character || "")
   const targetLineNorm = (item.line || "").toLowerCase().replace(/\s+/g, " ").trim()
 
   type ScoredCandidate = {
@@ -373,13 +540,19 @@ export interface ResolvedBatchTime {
 }
 
 /**
- * Resolve the Batch timecode for a Customer Revision item:
- * 1. Use explicit batchTime pasted from Claude if provided.
+ * Resolve the Batch timecode for a Customer Revision or Replacement Text item:
+ * 1. Use explicit batchTime pasted if provided.
  * 2. Otherwise look up the exact or nearest line in Script Lines for the same episode.
  * 3. Fall back to "-" when unavailable.
  */
 export function resolveBatchTimeForCustRevItem(
-  item: Pick<CustomerRevisionItem, "ep" | "timecode" | "batchTime" | "character" | "line">,
+  item: {
+    ep: string
+    timecode: string
+    batchTime?: string
+    character?: string
+    line?: string
+  },
   lines: ScriptLine[]
 ): ResolvedBatchTime {
   const pastedBatch = (item.batchTime || "").trim()

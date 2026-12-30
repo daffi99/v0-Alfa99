@@ -59,6 +59,24 @@ export interface CustomerRevisionRound {
   items: CustomerRevisionItem[]
 }
 
+export interface ReplacementTextItem {
+  id: string
+  no: string
+  ep: string
+  timecode: string
+  batchTime?: string
+  originalText: string
+  replacementText: string
+  done: boolean
+}
+
+export interface ReplacementTextRound {
+  id: string
+  name: string
+  createdAt: string
+  items: ReplacementTextItem[]
+}
+
 export interface ScriptData {
   masterArtists: MasterArtistMapping[]
   lines: ScriptLine[]
@@ -66,6 +84,7 @@ export interface ScriptData {
   isConfigured?: boolean
   rangeDurations?: Record<string, string>
   customerRevisions?: CustomerRevisionRound[]
+  replacementTexts?: ReplacementTextRound[]
 }
 
 export function getDistinctEpisodeRanges(epsList: string[]): { start: number; end: number; label: string }[] {
@@ -829,6 +848,7 @@ export function ScriptWizardModal({
                   lines: parsedLines,
                   rangeDurations: Object.keys(rangeDurations).length > 0 ? rangeDurations : undefined,
                   customerRevisions: initialData?.customerRevisions,
+                  replacementTexts: initialData?.replacementTexts,
                   isConfigured: true,
                 })
               }}

@@ -32,6 +32,7 @@ import {
   EyeOff,
   Loader2,
   ClipboardList,
+  Type,
 } from "lucide-react"
 import {
   normalizeMultilinesInQuotes,
@@ -42,9 +43,12 @@ import {
   type ScriptLineStatus,
   type CustomerRevisionItem,
   type CustomerRevisionRound,
+  type ReplacementTextItem,
+  type ReplacementTextRound,
 } from "./script-wizard-modal"
 import { ScriptLineRow } from "./script-sheet/script-line-row"
 import { CustRevTab } from "./script-sheet/cust-rev-tab"
+import { ReplacementTextTab } from "./script-sheet/replacement-text-tab"
 import { findClosestScriptLine } from "./script-sheet/cust-rev-utils"
 import { EditPsModal } from "./script-sheet/modals/edit-ps-modal"
 import { EditArtistModal } from "./script-sheet/modals/edit-artist-modal"
@@ -118,7 +122,7 @@ export function ScriptSheetModal({
   episodeRanges,
   episodes,
 }: ScriptSheetModalProps) {
-  const [activeTab, setActiveTab] = useState<"lines" | "master" | "summary" | "episodes" | "report" | "cust_rev">("lines")
+  const [activeTab, setActiveTab] = useState<"lines" | "master" | "summary" | "episodes" | "report" | "cust_rev" | "replacement_text">("lines")
   const [data, setData] = useState<ScriptData>(scriptData)
   const dataRef = useRef(data)
   dataRef.current = data
@@ -240,8 +244,43 @@ export function ScriptSheetModal({
     onSave(updatedData)
   }
 
-  const handleJumpToTimecodeFromCustRev = (item: CustomerRevisionItem) => {
-    const matched = findClosestScriptLine(item, dataRef.current.lines)
+  const handleUpdateReplacementTexts = (updatedRounds: ReplacementTextRound[]) => {
+    const updatedData: ScriptData = {
+      ...dataRef.current,
+      replacementTexts: updatedRounds,
+    }
+    setData(updatedData)
+    onSave(updatedData)
+  }
+
+  const getTimelineBatchTimeForLine = (line: ScriptLine): string | null => {
+    if (!line.batchTime || line.batchTime === "-") return null
+    const lineEpNum = parseInt((line.eps || "").replace(/\D/g, ""), 10)
+    if (Number.isNaN(lineEpNum)) return null
+    const rangeIndex = distinctRanges.findIndex(
+      (r) => lineEpNum >= r.start && lineEpNum <= r.end
+    )
+    const offsetSec = rangeIndex > 0 ? timeToSeconds(range1Duration) || 0 : 0
+    if (offsetSec <= 0) return null
+    const lineBatchSec = timeToSeconds(line.batchTime)
+    const baseSec = rangeBaseOffsets[rangeIndex] ?? 0
+    if (lineBatchSec === null) return null
+    const elapsedSec = Math.max(0, lineBatchSec - baseSec)
+    const finalTimelineSec = offsetSec + elapsedSec
+    const hasHours = line.batchTime.includes(":") && line.batchTime.split(":").length === 3
+    return secondsToTimeString(
+      finalTimelineSec,
+      hasHours || finalTimelineSec >= 3600
+    )
+  }
+
+  const handleJumpToTimecodeMatch = (target: {
+    ep: string
+    timecode: string
+    character?: string
+    line?: string
+  }) => {
+    const matched = findClosestScriptLine(target, dataRef.current.lines)
     if (!matched) {
       setCustRevJumpNotice("No script lines available to jump to.")
       setTimeout(() => setCustRevJumpNotice(null), 3000)
@@ -258,16 +297,28 @@ export function ScriptSheetModal({
       setCustRevJumpNotice(`Jumped to ${epLabel} @ ${timeLabel} (${matched.line.character})`)
     } else if (matched.matchedEpisode) {
       setCustRevJumpNotice(
-        `Timecode ${item.timecode} not exact — jumped to nearest line in ${epLabel} (${timeLabel} • ${matched.line.character})`
+        `Timecode ${target.timecode} not exact — jumped to nearest line in ${epLabel} (${timeLabel} • ${matched.line.character})`
       )
     } else {
       setCustRevJumpNotice(
-        `EP ${item.ep} not found — jumped to nearest line in ${epLabel} (${timeLabel} • ${matched.line.character})`
+        `EP ${target.ep} not found — jumped to nearest line in ${epLabel} (${timeLabel} • ${matched.line.character})`
       )
     }
     setTimeout(() => setCustRevJumpNotice(null), 4000)
 
     handleNavigateToScriptLine(matched.line.id)
+  }
+
+  const handleJumpToTimecodeFromCustRev = (item: CustomerRevisionItem) => {
+    handleJumpToTimecodeMatch(item)
+  }
+
+  const handleJumpToTimecodeFromReplacementText = (item: ReplacementTextItem) => {
+    handleJumpToTimecodeMatch({
+      ep: item.ep,
+      timecode: item.timecode,
+      line: item.originalText,
+    })
   }
 
   // Navigate to Script lines tab & auto-scroll to specified line
@@ -2298,6 +2349,37 @@ export function ScriptSheetModal({
               )
             })()}
           </button>
+
+          {isCaptionTask && (
+            <button
+              onClick={() => setActiveTab("replacement_text")}
+              className={`px-3 py-2 text-xs font-medium border-b-2 flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeTab === "replacement_text"
+                  ? "border-primary text-primary font-semibold"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Type className="w-3.5 h-3.5 text-sky-500" /> Replacement text
+              {(() => {
+                const rounds = data.replacementTexts || []
+                const total = rounds.reduce((sum, r) => sum + r.items.length, 0)
+                const pending = rounds.reduce(
+                  (sum, r) => sum + r.items.filter((i) => !i.done).length,
+                  0
+                )
+                if (total === 0) return null
+                return pending > 0 ? (
+                  <span className="ml-1 px-1.5 py-0.2 bg-sky-600 text-white rounded-full text-[10px] font-bold">
+                    {pending}
+                  </span>
+                ) : (
+                  <span className="ml-1 px-1.5 py-0.2 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
+                    ✓ {total}
+                  </span>
+                )
+              })()}
+            </button>
+          )}
         </div>
 
         {/* Tab Content Container */}
@@ -3693,28 +3775,20 @@ export function ScriptSheetModal({
               rounds={data.customerRevisions || []}
               scriptLines={data.lines}
               characterColors={characterColors}
-              getTimelineBatchTime={(line) => {
-                if (!line.batchTime || line.batchTime === "-") return null
-                const lineEpNum = parseInt((line.eps || "").replace(/\D/g, ""), 10)
-                if (Number.isNaN(lineEpNum)) return null
-                const rangeIndex = distinctRanges.findIndex(
-                  (r) => lineEpNum >= r.start && lineEpNum <= r.end
-                )
-                const offsetSec = rangeIndex > 0 ? timeToSeconds(range1Duration) || 0 : 0
-                if (offsetSec <= 0) return null
-                const lineBatchSec = timeToSeconds(line.batchTime)
-                const baseSec = rangeBaseOffsets[rangeIndex] ?? 0
-                if (lineBatchSec === null) return null
-                const elapsedSec = Math.max(0, lineBatchSec - baseSec)
-                const finalTimelineSec = offsetSec + elapsedSec
-                const hasHours = line.batchTime.includes(":") && line.batchTime.split(":").length === 3
-                return secondsToTimeString(
-                  finalTimelineSec,
-                  hasHours || finalTimelineSec >= 3600
-                )
-              }}
+              getTimelineBatchTime={getTimelineBatchTimeForLine}
               onUpdateRounds={handleUpdateCustomerRevisions}
               onJumpToTimecode={handleJumpToTimecodeFromCustRev}
+            />
+          )}
+
+          {/* TAB 7: REPLACEMENT TEXT (CAPTION CARDS ONLY) */}
+          {isCaptionTask && activeTab === "replacement_text" && (
+            <ReplacementTextTab
+              rounds={data.replacementTexts || []}
+              scriptLines={data.lines}
+              getTimelineBatchTime={getTimelineBatchTimeForLine}
+              onUpdateRounds={handleUpdateReplacementTexts}
+              onJumpToTimecode={handleJumpToTimecodeFromReplacementText}
             />
           )}
         </div>

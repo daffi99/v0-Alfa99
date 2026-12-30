@@ -26,7 +26,11 @@ import {
   formatToFullTimecode,
   normalizeCharKey,
 } from "./utils"
-import { resolveBatchTimeForCustRevItem } from "./cust-rev-utils"
+import {
+  getNormalizedEpKey,
+  getNumericEpSortValue,
+  resolveBatchTimeForCustRevItem,
+} from "./cust-rev-utils"
 import { PasteCustRevModal } from "./modals/paste-cust-rev-modal"
 import { AnimatedCheckbox } from "../ui/animated-checkbox"
 
@@ -58,19 +62,6 @@ interface CustRevTabProps {
   getTimelineBatchTime?: (line: ScriptLine) => string | null
   onUpdateRounds: (updatedRounds: CustomerRevisionRound[]) => void
   onJumpToTimecode: (item: CustomerRevisionItem) => void
-}
-
-function getNormalizedEpKey(ep: string): string {
-  const trimmed = (ep || "").trim()
-  if (!trimmed) return "Unknown"
-  return /^\d+$/.test(trimmed) ? trimmed.padStart(3, "0") : trimmed
-}
-
-function getNumericEpSortValue(ep: string): number {
-  const digits = (ep || "").replace(/\D/g, "")
-  if (!digits) return Number.MAX_SAFE_INTEGER
-  const num = parseInt(digits, 10)
-  return Number.isNaN(num) ? Number.MAX_SAFE_INTEGER : num
 }
 
 export function CustRevTab({
