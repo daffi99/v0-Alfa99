@@ -253,6 +253,19 @@ export function ScriptSheetModal({
     onSave(updatedData)
   }
 
+  const renderTabCountBadge = (total: number, pending: number, pendingColorClass: string) => {
+    if (total === 0) return null
+    return pending > 0 ? (
+      <span className={`ml-1 px-1.5 py-0.2 ${pendingColorClass} text-white rounded-full text-[10px] font-bold`}>
+        {pending}
+      </span>
+    ) : (
+      <span className="ml-1 px-1.5 py-0.2 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
+        ✓ {total}
+      </span>
+    )
+  }
+
   const getTimelineBatchTimeForLine = (line: ScriptLine): string | null => {
     if (!line.batchTime || line.batchTime === "-") return null
     const lineEpNum = parseInt((line.eps || "").replace(/\D/g, ""), 10)
@@ -2292,10 +2305,10 @@ export function ScriptSheetModal({
             }`}
           >
             <Zap className="w-3.5 h-3.5 text-amber-500" /> VOA Report
-            {missingReports.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.2 bg-red-500 text-white rounded-full text-[10px] font-bold">
-                {missingReports.length}
-              </span>
+            {renderTabCountBadge(
+              missingReports.length,
+              missingReports.filter((r) => !r.isResolved).length,
+              "bg-red-500"
             )}
           </button>
 
@@ -2330,24 +2343,14 @@ export function ScriptSheetModal({
             }`}
           >
             <ClipboardList className="w-3.5 h-3.5 text-rose-500" /> Cust Rev
-            {(() => {
-              const rounds = data.customerRevisions || []
-              const total = rounds.reduce((sum, r) => sum + r.items.length, 0)
-              const unfinished = rounds.reduce(
+            {renderTabCountBadge(
+              (data.customerRevisions || []).reduce((sum, r) => sum + r.items.length, 0),
+              (data.customerRevisions || []).reduce(
                 (sum, r) => sum + r.items.filter((i) => !i.finished).length,
                 0
-              )
-              if (total === 0) return null
-              return unfinished > 0 ? (
-                <span className="ml-1 px-1.5 py-0.2 bg-rose-500 text-white rounded-full text-[10px] font-bold">
-                  {unfinished}
-                </span>
-              ) : (
-                <span className="ml-1 px-1.5 py-0.2 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
-                  ✓ {total}
-                </span>
-              )
-            })()}
+              ),
+              "bg-rose-500"
+            )}
           </button>
 
           {isCaptionTask && (
@@ -2360,24 +2363,14 @@ export function ScriptSheetModal({
               }`}
             >
               <Type className="w-3.5 h-3.5 text-sky-500" /> Replacement text
-              {(() => {
-                const rounds = data.replacementTexts || []
-                const total = rounds.reduce((sum, r) => sum + r.items.length, 0)
-                const pending = rounds.reduce(
+              {renderTabCountBadge(
+                (data.replacementTexts || []).reduce((sum, r) => sum + r.items.length, 0),
+                (data.replacementTexts || []).reduce(
                   (sum, r) => sum + r.items.filter((i) => !i.done).length,
                   0
-                )
-                if (total === 0) return null
-                return pending > 0 ? (
-                  <span className="ml-1 px-1.5 py-0.2 bg-sky-600 text-white rounded-full text-[10px] font-bold">
-                    {pending}
-                  </span>
-                ) : (
-                  <span className="ml-1 px-1.5 py-0.2 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
-                    ✓ {total}
-                  </span>
-                )
-              })()}
+                ),
+                "bg-sky-600"
+              )}
             </button>
           )}
         </div>
